@@ -1,0 +1,16 @@
+{
+    "display_name": "Vuto 2 Provider",
+    "author": "Vuto, Inc.",
+    "version": "1.0.0",
+    "homePage": "https://github.com/vuto-ai/vuto-sillytavern",
+    "js": "index.js",
+    "loading_order": 100,
+    "auto_update": true,
+    "hooks": {
+        "activate": "onActivate",
+        "enable": "onActivate",
+        "disable": "onDisable",
+        "delete": "onDisable",
+        "clean": "onDisable"
+    }
+}
