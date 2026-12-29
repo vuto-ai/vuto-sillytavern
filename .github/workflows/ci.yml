@@ -1,0 +1,44 @@
+# Public repository CI: runs strictly on GitHub-hosted ubuntu-latest (never self-hosted ARC).
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Security, Syntax and OPSEC Checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate extension JS and manifest JSON
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --check index.js
+          jq empty manifest.json
+
+      - name: Public OPSEC leak guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git grep -inE 'zentara|vuto-voice-demo|vuto-rtx-1|213\.239\.186\.4|188\.239\.191\.117|meduse\.ai|boxline-ibkr|vuto_sk_[a-zA-Z0-9]{20,}|sk_live_[a-zA-Z0-9]{16,}' -- ':!.github/workflows/ci.yml'; then
+            echo "FAIL: Forbidden internal identifier or secret pattern found in public repository!"
+            exit 1
+          fi
