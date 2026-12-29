@@ -1,4 +1,4 @@
-# Public repository CI: runs strictly on GitHub-hosted ubuntu-latest (never self-hosted ARC).
+# Public repository CI: runs strictly on GitHub-hosted ubuntu-latest (never self-hosted).
 name: CI
 
 on:
@@ -34,11 +34,61 @@ jobs:
           node --check index.js
           jq empty manifest.json
 
-      - name: Public OPSEC leak guard
+      - name: Public secret, path, IP, and editorial hygiene guard
         shell: bash
         run: |
           set -euo pipefail
-          if git grep -inE 'zentara|vuto-voice-demo|vuto-rtx-1|213\.239\.186\.4|188\.239\.191\.117|meduse\.ai|boxline-ibkr|vuto_sk_[a-zA-Z0-9]{20,}|sk_live_[a-zA-Z0-9]{16,}' -- ':!.github/workflows/ci.yml'; then
-            echo "FAIL: Forbidden internal identifier or secret pattern found in public repository!"
-            exit 1
-          fi
+          python3 - <<'PY'
+          import ipaddress, re, subprocess, sys
+
+          SECRET_RE = re.compile(
+              r"(?:vuto_sk_[A-Za-z0-9]{20,}|sk_live_[A-Za-z0-9]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
+          )
+          HOME_RE = re.compile(r"(?:(?<![A-Za-z0-9_:/])/(?:Users|home)/([A-Za-z0-9._-]+)|[A-Za-z]:\\\\Users\\\\([A-Za-z0-9._-]+))")
+          SAFE_USERS = {"example", "user", "username", "you", "your-user", "runner", "ubuntu", "app", "node", "vuto", "docs", "alice", "bob"}
+          IPV4_RE = re.compile(r"(?<![0-9.])((?:\d{1,3}\.){3}\d{1,3})(?![0-9.])")
+          DASH_RE = re.compile(r"[\u2013\u2014]")
+          SAFE_NETS = [
+              ipaddress.ip_network("0.0.0.0/8"),
+              ipaddress.ip_network("10.0.0.0/8"),
+              ipaddress.ip_network("127.0.0.0/8"),
+              ipaddress.ip_network("172.16.0.0/12"),
+              ipaddress.ip_network("192.168.0.0/16"),
+              ipaddress.ip_network("192.0.2.0/24"),
+              ipaddress.ip_network("198.51.100.0/24"),
+              ipaddress.ip_network("203.0.113.0/24"),
+          ]
+          SAFE_IPS = {"1.1.1.1", "8.8.8.8", "8.8.4.4"}
+
+          files = subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0")
+          errors = []
+          for path in files:
+              if not path or path == ".github/workflows/ci.yml":
+                  continue
+              try:
+                  text = open(path, "r", encoding="utf-8").read()
+              except (UnicodeDecodeError, IsADirectoryError, FileNotFoundError):
+                  continue
+              for lineno, line in enumerate(text.splitlines(), 1):
+                  if SECRET_RE.search(line):
+                      errors.append(f"{path}:{lineno}: secret token pattern detected")
+                  for m in HOME_RE.finditer(line):
+                      u = (m.group(1) or m.group(2) or "").lower()
+                      if u and u not in SAFE_USERS:
+                          errors.append(f"{path}:{lineno}: hardcoded personal home path ({u})")
+                  for m in IPV4_RE.finditer(line):
+                      cand = m.group(1)
+                      try:
+                          ip = ipaddress.ip_address(cand)
+                      except ValueError:
+                          continue
+                      if cand not in SAFE_IPS and not any(ip in net for net in SAFE_NETS):
+                          errors.append(f"{path}:{lineno}: non-example public IPv4 literal ({cand})")
+                  if DASH_RE.search(line):
+                      errors.append(f"{path}:{lineno}: disallowed en-dash or em-dash character")
+          if errors:
+              for e in errors[:50]:
+                  print("FAIL:", e, file=sys.stderr)
+              sys.exit(1)
+          print(f"OK: scanned {len([f for f in files if f])} tracked files with zero security or hygiene violations.")
+          PY
