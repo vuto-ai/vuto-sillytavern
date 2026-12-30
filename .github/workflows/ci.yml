@@ -27,12 +27,59 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Validate extension JS and manifest JSON
+      - name: Validate extension JS, manifest contract, and simulated activation hooks
         shell: bash
         run: |
           set -euo pipefail
           node --check index.js
           jq empty manifest.json
+          node --input-type=module - <<'JS'
+          import assert from "node:assert/strict";
+          import { existsSync, readFileSync } from "node:fs";
+          import { pathToFileURL } from "node:url";
+
+          const manifest = JSON.parse(readFileSync("manifest.json", "utf8"));
+          for (const key of ["display_name", "author", "version", "homePage", "js"]) {
+            assert.ok(typeof manifest[key] === "string" && manifest[key].length > 0, `Missing manifest.${key}`);
+          }
+          assert.ok(manifest.homePage.startsWith("https://"), "manifest.homePage must be https://");
+          assert.ok(existsSync(manifest.js), `manifest.js target missing: ${manifest.js}`);
+
+          let registered = null;
+          let unregistered = false;
+          globalThis.document = { getElementById: () => null };
+          globalThis.SillyTavern = {
+            getContext: () => ({
+              customProviders: {
+                apiVersion: 1,
+                register(id, config) {
+                  registered = { id, config };
+                  return { unregister() { unregistered = true; } };
+                },
+              },
+              eventSource: { on() {}, removeListener() {} },
+              eventTypes: {
+                CHAT_COMPLETION_SETTINGS_READY: "ready",
+                CUSTOM_CONNECTION_CHANGED: "conn",
+                CHATCOMPLETION_SOURCE_CHANGED: "src",
+              },
+              extensionSettings: {},
+              saveSettingsDebounced() {},
+            }),
+          };
+
+          const mod = await import(pathToFileURL(manifest.js).href);
+          for (const fnName of Object.values(manifest.hooks ?? {})) {
+            assert.equal(typeof mod[fnName], "function", `manifest hook '${fnName}' is not exported by ${manifest.js}`);
+          }
+          mod.onActivate();
+          assert.ok(registered && registered.id === "vuto", "onActivate did not register provider 'vuto'");
+          assert.equal(registered.config.defaults.custom_url, "https://vuto.ai/v2");
+          assert.equal(registered.config.defaults.custom_model, "vuto-2");
+          mod.onDisable();
+          assert.equal(unregistered, true, "onDisable did not unregister provider");
+          console.log("OK: SillyTavern manifest, hooks, and activation/disable simulation passed.");
+          JS
 
       - name: Public secret, path, IP, and editorial hygiene guard
         shell: bash
